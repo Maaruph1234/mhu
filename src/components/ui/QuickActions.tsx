@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { Smartphone, Wifi, PhoneCall, Tv, Zap, GraduationCap, Send } from "lucide-react";
+import { Smartphone, Wifi, PhoneCall, Tv, Zap, GraduationCap, ArrowLeftRight } from "lucide-react";
 
 const actions = [
   { to: "/dashboard/airtime", label: "Airtime", icon: Smartphone },
@@ -8,7 +8,7 @@ const actions = [
   { to: "/dashboard/tv", label: "TV", icon: Tv },
   { to: "/dashboard/electricity", label: "Electricity", icon: Zap },
   { to: "/dashboard/exam-pins", label: "Exam Pins", icon: GraduationCap },
-  { to: "/dashboard/transfer", label: "Transfer", icon: Send },
+  { to: "/dashboard/transfer", label: "Transfer", icon: ArrowLeftRight },
 ];
 
 export function QuickActions() {

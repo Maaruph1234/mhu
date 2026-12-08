@@ -27,3 +27,7 @@ dist-ssr
 .env
 .env.local
 supabase/setup_xpresswallet_sync.sql
+supabase/setup_vtpass_reconcile.sql
+supabase/setup_tier3_sync.sql
+supabase/setup_tier_sync.sql
+supabase/setup_push_notifications.sql

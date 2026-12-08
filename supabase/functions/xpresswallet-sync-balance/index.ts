@@ -34,7 +34,7 @@ Deno.serve(async () => {
 
     const { data: accounts, error } = await service
       .from("xpresswallet_accounts")
-      .select("id, user_id, xw_wallet_id, xw_last_balance");
+      .select("id, user_id, xw_wallet_id, xw_last_balance, xw_lock_until");
     if (error) return json({ error: error.message }, { status: 500 });
     if (!accounts?.length) return json({ checked: 0, credited: 0 });
 
@@ -61,6 +61,9 @@ Deno.serve(async () => {
 
     let credited = 0;
     for (const acc of accounts) {
+      // A purchase/refund/transfer is moving real money on this account right
+      // now (see _shared/xpresswallet-ledger.ts) -- leave it for the next run.
+      if (acc.xw_lock_until && new Date(acc.xw_lock_until) > new Date()) continue;
       const real = balances.get(String(acc.xw_wallet_id));
       if (real === undefined) continue;
       const last = Number(acc.xw_last_balance ?? 0);
@@ -73,6 +76,8 @@ Deno.serve(async () => {
         .update({ xw_last_balance: real })
         .eq("id", acc.id)
         .eq("xw_last_balance", last)
+        // also refuse if a lock was taken since we read the account list
+        .or(`xw_lock_until.is.null,xw_lock_until.lt.${new Date().toISOString()}`)
         .select("id");
       if (!claimed?.length) continue;
 

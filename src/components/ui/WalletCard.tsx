@@ -8,6 +8,12 @@ export function WalletCard({ balance, currency = "NGN" }: { balance: number; cur
   return (
     <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-accent to-accent-700 p-7 shadow-glow">
       <div className="pointer-events-none absolute -right-10 -top-10 h-40 w-40 rounded-full bg-white/10 blur-3xl" />
+      <img
+        src="/logo.png"
+        alt=""
+        aria-hidden
+        className="pointer-events-none absolute -bottom-8 -right-8 h-52 w-52 object-contain opacity-[0.16]"
+      />
       <p className="text-xs font-medium uppercase tracking-wider text-white/70">Wallet balance</p>
       <div className="mt-3 flex items-center gap-3">
         <h2 className="text-4xl font-extrabold text-white">

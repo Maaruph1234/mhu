@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { X, FileText, Loader2 } from "lucide-react";
-import { supabase } from "../../lib/supabaseClient";
+import { supabase, extractFunctionErrorMessage } from "../../lib/supabaseClient";
 import { useAuth } from "../../context/AuthContext";
 import { isDemoMode } from "../../lib/demoMode";
 import { demoStore } from "../../lib/demoStore";
@@ -53,10 +53,13 @@ interface StatementRow extends Transaction {
 export function StatementModal({ onClose }: { onClose: () => void }) {
   const { user, profile } = useAuth();
   const now = new Date();
-  const [month, setMonth] = useState(now.getMonth());
-  const [year, setYear] = useState(now.getFullYear());
+  const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const [fromDate, setFromDate] = useState(iso(new Date(now.getFullYear(), now.getMonth(), 1)));
+  const [toDate, setToDate] = useState(iso(now));
+  const periodLabel = `${fromDate} to ${toDate}`;
   const [loading, setLoading] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [sentTo, setSentTo] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [generated, setGenerated] = useState<{
     rows: StatementRow[];
@@ -66,15 +69,17 @@ export function StatementModal({ onClose }: { onClose: () => void }) {
     totalDebits: number;
   } | null>(null);
 
-  const yearOptions = [now.getFullYear(), now.getFullYear() - 1, now.getFullYear() - 2];
 
   const handleGenerate = async () => {
     setError(null);
     setLoading(true);
     setGenerated(null);
     try {
-      const periodStart = new Date(year, month, 1);
-      const periodEnd = new Date(year, month + 1, 1);
+      if (!fromDate || !toDate || fromDate > toDate) throw new Error("Pick a valid date range");
+      const [fy, fm, fd] = fromDate.split("-").map(Number);
+      const [ty, tm, td] = toDate.split("-").map(Number);
+      const periodStart = new Date(fy, fm - 1, fd);
+      const periodEnd = new Date(ty, tm - 1, td + 1); // inclusive of the "to" day
 
       let rowsInPeriod: Transaction[];
       let currentBalance: number;
@@ -150,6 +155,7 @@ export function StatementModal({ onClose }: { onClose: () => void }) {
     const node = document.getElementById("statement-printable");
     if (!node) return;
     setError(null);
+    setSentTo(null);
     setDownloading(true);
     try {
       const html2canvas = (await import("html2canvas")).default;
@@ -160,10 +166,20 @@ export function StatementModal({ onClose }: { onClose: () => void }) {
         unit: "px",
         format: [canvas.width, canvas.height],
       });
-      pdf.addImage(canvas.toDataURL("image/png"), "PNG", 0, 0, canvas.width, canvas.height);
-      pdf.save(`MHU-Statement-${MONTH_NAMES[month]}-${year}.pdf`);
+      pdf.addImage(canvas.toDataURL("image/jpeg", 0.85), "JPEG", 0, 0, canvas.width, canvas.height);
+      const dataUri = pdf.output("datauristring");
+      const pdfBase64 = dataUri.slice(dataUri.indexOf("base64,") + 7);
+      const { data, error: fnError } = await supabase.functions.invoke("send-statement-email", {
+        body: {
+          pdfBase64,
+          filename: `MHU-Statement-${fromDate}_to_${toDate}.pdf`,
+          periodLabel,
+        },
+      });
+      if (fnError) throw new Error(await extractFunctionErrorMessage(fnError));
+      setSentTo((data as { sentTo?: string })?.sentTo ?? "your email");
     } catch (err) {
-      setError((err as Error).message || "Could not save PDF");
+      setError((err as Error).message || "Could not email statement");
     } finally {
       setDownloading(false);
     }
@@ -191,28 +207,23 @@ export function StatementModal({ onClose }: { onClose: () => void }) {
 
         <div className="max-h-[calc(85vh-64px)] overflow-y-auto px-5 py-5">
           <div className="flex gap-2">
-            <select
-              value={month}
-              onChange={(e) => setMonth(Number(e.target.value))}
-              className="flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm"
-            >
-              {MONTH_NAMES.map((m, i) => (
-                <option key={m} value={i}>
-                  {m}
-                </option>
-              ))}
-            </select>
-            <select
-              value={year}
-              onChange={(e) => setYear(Number(e.target.value))}
-              className="w-28 rounded-lg border border-slate-200 px-3 py-2 text-sm"
-            >
-              {yearOptions.map((y) => (
-                <option key={y} value={y}>
-                  {y}
-                </option>
-              ))}
-            </select>
+            <input
+              type="date"
+              value={fromDate}
+              max={toDate}
+              onChange={(e) => setFromDate(e.target.value)}
+              className="min-w-0 flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm"
+              aria-label="From date"
+            />
+            <input
+              type="date"
+              value={toDate}
+              min={fromDate}
+              max={iso(now)}
+              onChange={(e) => setToDate(e.target.value)}
+              className="min-w-0 flex-1 rounded-lg border border-slate-200 px-3 py-2 text-sm"
+              aria-label="To date"
+            />
             <button
               onClick={handleGenerate}
               disabled={loading}
@@ -237,7 +248,7 @@ export function StatementModal({ onClose }: { onClose: () => void }) {
                 <div className="flex flex-col items-center border-b border-slate-100 pb-4 text-center">
                   <img src="/logo.png" alt="MHU Global" className="h-12 w-12 rounded-full object-cover" />
                   <p className="mt-2 text-lg font-bold text-blue-900">MHU Global Investment Ltd</p>
-                  <p className="text-sm text-slate-500">Account Statement — {MONTH_NAMES[month]} {year}</p>
+                  <p className="text-sm text-slate-500">Account Statement — {periodLabel}</p>
                   <p className="mt-1 text-xs text-slate-400">
                     {profile?.display_name || profile?.email || "Account holder"}
                   </p>
@@ -287,7 +298,7 @@ export function StatementModal({ onClose }: { onClose: () => void }) {
                 )}
 
                 <p className="mt-4 text-center text-[11px] text-slate-400">
-                  Generated {formatDate(new Date().toISOString())} · www.mhuglobal.com
+                  Generated {formatDate(new Date().toISOString())}
                 </p>
               </div>
 
@@ -297,8 +308,9 @@ export function StatementModal({ onClose }: { onClose: () => void }) {
                 className="mt-4 flex w-full items-center justify-center gap-1.5 rounded-xl bg-accent py-2.5 text-sm font-semibold text-slate-900 hover:brightness-95 disabled:opacity-50"
               >
                 <FileText size={15} />
-                {downloading ? "Saving…" : "Save statement as PDF"}
+                {downloading ? "Sending…" : "Email me this statement"}
               </button>
+              {sentTo && <p className="mt-2 text-center text-sm text-emerald-600">Statement sent to {sentTo}.</p>}
             </div>
           )}
         </div>

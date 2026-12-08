@@ -41,6 +41,14 @@
 // and the client just sees "Failed to send a request to the Edge Function".
 
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { xwMove } from "../_shared/xpresswallet-ledger.ts";
+
+// When "true", a purchase also takes the money out of the customer's REAL
+// Xpress Wallet (into our merchant wallet) -- see _shared/xpresswallet-ledger.ts.
+// Off by default so deploying doesn't change behaviour until the SQL in
+// supabase/setup_collect_purchases.sql has been run and it's been tested:
+//   supabase secrets set XPRESSWALLET_COLLECT_PURCHASES=true
+const COLLECT_PURCHASES = (Deno.env.get("XPRESSWALLET_COLLECT_PURCHASES") ?? "") === "true";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -297,6 +305,14 @@ Deno.serve(async (req) => {
       return json({ error: "Insufficient wallet balance" }, { status: 402 });
     }
 
+      {
+        const { error: limitError } = await supabase.rpc("check_daily_transfer_limit", {
+          p_user_id: user.id,
+          p_amount: amount,
+        });
+        if (limitError) return json({ error: limitError.message }, { status: 400 });
+      }
+
     const requestId = generateRequestId();
     const payBody: Record<string, unknown> = {
       request_id: requestId,
@@ -352,24 +368,80 @@ Deno.serve(async (req) => {
     // content } shape (e.g. a live-account auth/IP-whitelist rejection),
     // which otherwise silently falls through to the generic "Purchase
     // failed" message below.
-    console.log("vtpass-purchase: outgoing /pay request", JSON.stringify(payBody));
-    const payJson = await vpost("/pay", payBody);
-    console.log("vtpass-purchase: raw VTpass response", JSON.stringify(payJson));
-    const success = payJson?.code === "000" && payJson?.content?.transactions?.status === "delivered";
+    // Collect the money FIRST (reserve it from the customer's real wallet),
+    // so we never deliver a product we haven't been paid for. If VTpass then
+    // fails, it's credited straight back below.
+    let xwCollected = false;
+    if (COLLECT_PURCHASES) {
+      const collected = await xwMove(supabase, "debit", user.id, amount, `PUR-${requestId}`);
+      if (!collected.ok) {
+        console.error("vtpass-purchase: could not collect payment from wallet:", collected.error);
+        // The reason is included for now so the first real purchases are easy
+        // to diagnose; trim it back to the generic message once stable.
+        return json(
+          { error: `We couldn't process your payment right now (${String(collected.error ?? "unknown").slice(0, 120)}). Please try again.` },
+          { status: 502 }
+        );
+      }
+      xwCollected = !collected.skipped;
+      if (collected.fee) console.log("vtpass-purchase: Xpress Wallet debit fee reported:", collected.fee);
+    }
 
-    if (success) {
+    console.log("vtpass-purchase: outgoing /pay request", JSON.stringify(payBody));
+    let payJson;
+    try {
+      payJson = await vpost("/pay", payBody);
+    } catch (e) {
+      // Network/proxy error: we don't know what VTpass did. Leave the money
+      // collected only if it might have gone through -- safest is to return it
+      // and report failure; the customer can retry.
+      if (xwCollected) await xwMove(supabase, "credit", user.id, amount, `REF-${requestId}`);
+      throw e;
+    }
+    console.log("vtpass-purchase: raw VTpass response", JSON.stringify(payJson));
+    // Three outcomes, not two. VTpass answers code "000" for "request
+    // accepted" with the REAL state in content.transactions.status:
+    //   delivered                      -> done.
+    //   pending / initiated / processing (or top-level code "099") -> VTpass is
+    //     still working on it and may well complete it. The customer IS
+    //     charged now and the transaction is recorded "pending"; the final
+    //     result arrives via vtpass-webhook (or vtpass-reconcile-pending),
+    //     which marks it successful, or refunds the customer if it fails.
+    //     Previously this case was treated as failed WITHOUT charging, so a
+    //     purchase VTpass later completed was delivered to the customer for
+    //     free while we paid VTpass for it.
+    //   anything else                  -> failed, not charged.
+    const innerStatus = String(payJson?.content?.transactions?.status ?? "").toLowerCase();
+    const delivered = payJson?.code === "000" && innerStatus === "delivered";
+    const pending =
+      !delivered &&
+      (payJson?.code === "099" ||
+        (payJson?.code === "000" && ["pending", "initiated", "processing"].includes(innerStatus)));
+    const success = delivered;
+
+    if (delivered || pending) {
       await supabase
         .from("users")
         .update({ wallet_balance: Number(userRow.wallet_balance ?? 0) - amount })
         .eq("id", user.id);
+    } else if (xwCollected) {
+      // VTpass said no: give the customer's real money straight back.
+      const refunded = await xwMove(supabase, "credit", user.id, amount, `REF-${requestId}`);
+      if (refunded.ok) {
+        xwCollected = false;
+      } else {
+        // Money is stuck in our wallet with no local debit -- needs a manual fix.
+        console.error("vtpass-purchase: REFUND FAILED, fix manually", JSON.stringify({ user: user.id, amount, requestId, error: refunded.error }));
+      }
     }
 
     const { error: txnError } = await supabase.from("transactions").insert({
       user_id: user.id,
       type: service.replace(/-/g, "_"),
       amount,
-      status: success ? "successful" : "failed",
+      status: success ? "successful" : pending ? "pending" : "failed",
       reference: requestId,
+      xw_collected: xwCollected,
       // Never mention the backend processor's name here -- it's an
       // implementation detail, not something the customer should see in
       // their own transaction history (matches every other edge function's
@@ -390,9 +462,15 @@ Deno.serve(async (req) => {
     }
 
     return json({
-      success,
+      // A pending purchase is reported as success (money taken, order placed)
+      // with pending: true, so both apps show the success screen instead of
+      // a failure; the history row stays "pending" until VTpass confirms.
+      success: success || pending,
+      pending,
       reference: requestId,
-      message: payJson?.response_description ?? (success ? "Purchase successful" : "Purchase failed"),
+      message: pending
+        ? "Your purchase is being processed. You'll see the final status in your history shortly."
+        : payJson?.response_description ?? (success ? "Purchase successful" : "Purchase failed"),
       raw: payJson,
       txnLogError: txnError?.message,
     });

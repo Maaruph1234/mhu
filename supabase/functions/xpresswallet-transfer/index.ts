@@ -34,6 +34,7 @@
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { xwLogin, xwAuthHeaders, XW_BASE_URL } from "../_shared/xpresswallet-auth.ts";
+import { xwMove } from "../_shared/xpresswallet-ledger.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -64,6 +65,23 @@ function estimateTransferFee(amount: number): number {
   return Math.round((base * 1.075 + stamp) * 100) / 100;
 }
 
+// MHU's own charge on every bank transfer (on top of Xpress Wallet's fee above).
+// Goes to the MHU merchant wallet. Tiers:
+//   ₦100 - ₦999 = ₦5 | ₦1,000 - ₦9,999 = ₦10 | ₦10,000 - ₦49,999 = ₦30 | ₦50,000+ = ₦50
+function mhuTransferFee(amount: number): number {
+  if (amount < 1000) return 5;
+  if (amount < 10000) return 10;
+  if (amount < 50000) return 30;
+  return 50;
+}
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+// Moving the MHU fee into the merchant wallet uses Xpress Wallet's wallet-debit
+// endpoint, the same switch as purchases: only on once they've enabled it.
+//   supabase secrets set XPRESSWALLET_COLLECT_PURCHASES=true
+const COLLECT_FEES = (Deno.env.get("XPRESSWALLET_COLLECT_PURCHASES") ?? "") === "true";
+
 function generateReference(): string {
   return `TRFBANK-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -88,6 +106,21 @@ Deno.serve(async (req) => {
     }
 
     const body = await req.json();
+
+    // Fee preview for the app/website (no money moves, no Xpress Wallet call).
+    if (body.action === "quote") {
+      const a = Number(body.amount ?? 0);
+      if (!(a > 0)) return json({ error: "A valid amount is required" }, { status: 400 });
+      const mhuFee = mhuTransferFee(a);
+      const networkFee = estimateTransferFee(a);
+      return json({
+        mhuFee,
+        networkFee,
+        totalFee: round2(mhuFee + networkFee),
+        totalDebit: round2(a + mhuFee + networkFee),
+      });
+    }
+
     const tokens = await xwLogin();
 
     if (body.action === "banks") {
@@ -152,9 +185,10 @@ Deno.serve(async (req) => {
     // 2) that comes out of the customer's wallet ON TOP of the amount, so
     // the balance must cover amount + fee, not just the amount.
     const estimatedFee = estimateTransferFee(amount);
-    if (!userRow || Number(userRow.wallet_balance ?? 0) < amount + estimatedFee) {
+    const mhuFee = mhuTransferFee(amount);
+    if (!userRow || Number(userRow.wallet_balance ?? 0) < amount + estimatedFee + mhuFee) {
       return json(
-        { error: `Insufficient wallet balance (a transfer fee of about ₦${estimatedFee} applies)` },
+        { error: `Insufficient wallet balance (transfer fees of about ₦${round2(estimatedFee + mhuFee)} apply)` },
         { status: 402 }
       );
     }
@@ -173,9 +207,29 @@ Deno.serve(async (req) => {
 
     const { data: xwAccount } = await service
       .from("xpresswallet_accounts")
-      .select("xw_customer_id")
+      .select("xw_customer_id, account_number, bank_name")
       .eq("user_id", user.id)
       .maybeSingle();
+
+    // Names for the receipt: recipient's bank (looked up by code) and the
+    // sender's own funding account. Best-effort -- never blocks the transfer.
+    let recipientBank: string = String(bankCode);
+    try {
+      const bl = await fetch(`${XW_BASE_URL}/transfer/banks`, { headers: xwAuthHeaders(tokens) });
+      const blj = await bl.json();
+      const hit = (Array.isArray(blj?.banks) ? blj.banks : []).find(
+        (b: { code?: string; name?: string }) => String(b.code) === String(bankCode)
+      );
+      if (hit?.name) recipientBank = hit.name;
+    } catch (_) { /* keep the code */ }
+    const receiptDetails = {
+      recipient_name: accountName || null,
+      recipient_bank: recipientBank,
+      recipient_account: String(accountNumber),
+      sender_name: userRow?.display_name ?? null,
+      sender_bank: xwAccount?.bank_name ?? "MHU Wallet",
+      sender_account: xwAccount?.account_number ?? null,
+    };
     if (!xwAccount?.xw_customer_id) {
       return json({ error: "Set up your Xpress Wallet funding account first (Fund Wallet)" }, { status: 400 });
     }
@@ -237,6 +291,7 @@ Deno.serve(async (req) => {
         reference,
         title: `Bank transfer to ${accountName || accountNumber}`,
         subtitle: `Account ${accountNumber} - ${failReason}`,
+        details: receiptDetails,
       };
       await service.from("transactions").insert(baseTxn);
       return json({ error: transferJson?.message ?? "Bank transfer could not be initiated" }, { status: 502 });
@@ -257,14 +312,28 @@ Deno.serve(async (req) => {
         ? num(t.totalAmount)
         : amount + num(t.charges) + num(t.vat) + num(t.stampDutyAmount)
       : amount + estimatedFee;
-    const fee = Math.max(0, Math.round((totalDebit - amount) * 100) / 100);
+    const bankFee = Math.max(0, Math.round((totalDebit - amount) * 100) / 100);
+    // What the customer pays in total on top of the amount: Xpress Wallet's
+    // fee plus MHU's own charge.
+    const fee = round2(bankFee + mhuFee);
 
     await service
       .from("users")
-      .update({ wallet_balance: Math.max(0, Number(userRow.wallet_balance ?? 0) - totalDebit) })
+      .update({ wallet_balance: Math.max(0, Number(userRow.wallet_balance ?? 0) - totalDebit - mhuFee) })
       .eq("id", user.id);
 
     const realReference = (t.reference as string | undefined) ?? reference;
+
+    // Move MHU's charge into the merchant wallet (only once Xpress Wallet has
+    // enabled wallet debit). The transfer already succeeded, so a failure here
+    // never undoes it -- it's flagged so it can be swept later:
+    //   select * from transactions where details->>'mhu_fee_collected' = 'false';
+    let mhuFeeCollected = false;
+    if (COLLECT_FEES) {
+      const c = await xwMove(service, "debit", user.id, mhuFee, `FEE-${realReference}`);
+      mhuFeeCollected = c.ok && !c.skipped;
+      if (!c.ok) console.error("xpresswallet-transfer: could not collect MHU fee:", c.error);
+    }
 
     await service.from("transactions").insert({
       user_id: user.id,
@@ -274,6 +343,13 @@ Deno.serve(async (req) => {
       reference: realReference,
       title: `Bank transfer to ${accountName || accountNumber}`,
       subtitle: fee > 0 ? `Account ${accountNumber} - fee ₦${fee}` : `Account ${accountNumber}`,
+      details: {
+        ...receiptDetails,
+        session_id: (t.sessionId ?? t.sessionID ?? t.session_id ?? null) as string | null,
+        bank_fee: bankFee,
+        mhu_fee: mhuFee,
+        mhu_fee_collected: mhuFeeCollected,
+      },
     });
 
     return json({

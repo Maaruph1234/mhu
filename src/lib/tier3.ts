@@ -21,6 +21,7 @@ export async function getMyTier3Submissions(): Promise<Tier3Verification[]> {
     .from("tier3_verifications")
     .select("*")
     .eq("user_id", user.id)
+    .eq("purpose", "tier3")
     .order("submitted_at", { ascending: false });
   if (error) throw new Error(error.message);
   return (data ?? []) as Tier3Verification[];

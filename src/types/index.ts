@@ -309,6 +309,15 @@ export interface Transaction {
   title: string;
   subtitle?: string | null;
   created_at: string;
+  details?: {
+    recipient_name?: string | null;
+    recipient_bank?: string | null;
+    recipient_account?: string | null;
+    sender_name?: string | null;
+    sender_bank?: string | null;
+    sender_account?: string | null;
+    session_id?: string | null;
+  } | null;
 }
 
 export interface Network {

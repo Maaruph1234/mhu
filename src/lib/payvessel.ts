@@ -19,6 +19,8 @@ import {
   resolveAccount as resolveXpressWalletAccount,
   checkTransferStatus as checkXpressWalletTransferStatus,
   payoutToBank as payoutXpressWalletToBank,
+  quoteBankTransfer,
+  type BankTransferQuote,
   type XpressWalletBank,
   type BankPayoutInput as XpressWalletBankPayoutInput,
   type BankPayoutResult as XpressWalletBankPayoutResult,
@@ -43,3 +45,5 @@ export async function checkTransferStatus(reference: string): Promise<"pending" 
 export async function payoutToBank(input: BankPayoutInput): Promise<BankPayoutResult> {
   return payoutXpressWalletToBank(input);
 }
+
+export { quoteBankTransfer, type BankTransferQuote };

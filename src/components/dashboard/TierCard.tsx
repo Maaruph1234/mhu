@@ -47,11 +47,22 @@ export function TierCard() {
   const [upgrading, setUpgrading] = useState(false);
   const [upgradeMsg, setUpgradeMsg] = useState<string | null>(null);
 
+  const [nin, setNin] = useState("");
+  const [passport, setPassport] = useState<File | null>(null);
+
   const handleUpgrade = async () => {
-    setUpgrading(true);
     setUpgradeMsg(null);
+    if (!/^\d{11}$/.test(nin)) {
+      setUpgradeMsg("Enter your 11-digit NIN.");
+      return;
+    }
+    if (!passport) {
+      setUpgradeMsg("Upload a passport photograph.");
+      return;
+    }
+    setUpgrading(true);
     try {
-      const result = await xpressWallet.upgradeTier();
+      const result = await xpressWallet.upgradeTier({ nin, passport });
       setUpgradeMsg(result.message);
       await refreshProfile();
     } catch (err) {
@@ -104,17 +115,35 @@ export function TierCard() {
       {tierNum === 1 && (
         <div className="mt-4 space-y-3">
           <p className="text-sm text-slate-500">
-            Get a funding account with your BVN, then upgrade to Tier 2 using your verified NIN for higher limits
-            and so other banks accept transfers to your account.
+            Get a funding account with your BVN, then upgrade to Tier 2 with your NIN and a passport photograph for
+            higher limits and so other banks accept transfers to your account.
           </p>
-          <div className="flex flex-wrap items-center gap-4">
-            <Link to="/dashboard/fund" className="text-sm font-medium text-accent hover:underline">
-              Set up funding account →
-            </Link>
-            <Button type="button" loading={upgrading} onClick={handleUpgrade}>
-              Upgrade to Tier 2
-            </Button>
+          <Link to="/dashboard/fund" className="inline-block text-sm font-medium text-accent hover:underline">
+            Set up funding account →
+          </Link>
+          <div>
+            <label className="mb-1.5 block text-sm font-medium text-slate-600">NIN (11 digits)</label>
+            <input
+              inputMode="numeric"
+              maxLength={11}
+              value={nin}
+              onChange={(e) => setNin(e.target.value.replace(/\D/g, ""))}
+              placeholder="12345678901"
+              className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-accent/60 focus:ring-2 focus:ring-accent/20"
+            />
           </div>
+          <div>
+            <label className="mb-1.5 block text-sm font-medium text-slate-600">Passport photograph</label>
+            <input
+              type="file"
+              accept="image/*"
+              onChange={(e) => setPassport(e.target.files?.[0] ?? null)}
+              className="w-full rounded-xl border border-dashed border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-accent/10 file:px-3 file:py-1.5 file:text-sm file:font-medium file:text-accent"
+            />
+          </div>
+          <Button type="button" loading={upgrading} onClick={handleUpgrade}>
+            Upgrade to Tier 2
+          </Button>
           {upgradeMsg && <p className="text-sm text-slate-600">{upgradeMsg}</p>}
         </div>
       )}

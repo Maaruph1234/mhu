@@ -40,7 +40,7 @@ export function MarketingFooter() {
           <p>&copy; {year} MHU Global. All rights reserved.</p>
           <div className="flex gap-6">
             <a href="/privacy" className="hover:text-white">Privacy Policy</a>
-            <a href="#" className="hover:text-white">Terms</a>
+            <a href="/terms" className="hover:text-white">Terms</a>
           </div>
         </div>
       </div>

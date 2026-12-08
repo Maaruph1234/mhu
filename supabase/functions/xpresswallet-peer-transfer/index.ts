@@ -24,6 +24,7 @@
 
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { xwLogin, xwAuthHeaders, XW_BASE_URL } from "../_shared/xpresswallet-auth.ts";
+import { acquireLock, releaseLock } from "../_shared/xpresswallet-ledger.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -47,9 +48,12 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
 
+  // Accounts we've locked against the balance sync; released in `finally`.
+  const locked: string[] = [];
+  const service = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+
   try {
     const authHeader = req.headers.get("Authorization") ?? "";
-    const service = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
     const userClient = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
       global: { headers: { Authorization: authHeader } },
     });
@@ -88,7 +92,7 @@ Deno.serve(async (req) => {
     // ---- do both users have real Xpress Wallet accounts? ----
     const { data: accounts } = await service
       .from("xpresswallet_accounts")
-      .select("user_id, xw_customer_id")
+      .select("user_id, xw_customer_id, account_number, bank_name")
       .in("user_id", [user.id, recipient.id]);
     const senderAcc = accounts?.find((a) => a.user_id === user.id);
     const recipientAcc = accounts?.find((a) => a.user_id === recipient!.id);
@@ -101,6 +105,18 @@ Deno.serve(async (req) => {
         p_note: note,
       });
       if (error) return json({ error: error.message }, { status: 400 });
+      // transfer_funds doesn't record who-paid-whom; add it for the receipts.
+      const localRef = data?.reference as string | undefined;
+      if (localRef) {
+        const { data: me } = await service.from("users").select("display_name").eq("id", user.id).single();
+        const details = {
+          recipient_name: recipient.display_name ?? null,
+          recipient_bank: "MHU Wallet",
+          sender_name: me?.display_name ?? null,
+          sender_bank: "MHU Wallet",
+        };
+        await service.from("transactions").update({ details }).in("reference", [localRef, `${localRef}-IN`]);
+      }
       return json({ success: true, reference: data?.reference ?? "", fee: 0, local: true });
     }
 
@@ -123,6 +139,15 @@ Deno.serve(async (req) => {
       p_additional_amount: amount,
     });
     if (capErr) return json({ error: capErr.message }, { status: 400 });
+
+    // Lock both wallets (in a fixed order) so the balance sync can't mistake
+    // this transfer for a deposit while the real money and baselines move.
+    for (const id of [user.id, recipient.id].sort()) {
+      if (!(await acquireLock(service, id))) {
+        return json({ error: "An account is busy, please try again in a moment" }, { status: 409 });
+      }
+      locked.push(id);
+    }
 
     // ---- the real transfer ----
     const tokens = await xwLogin();
@@ -197,9 +222,18 @@ Deno.serve(async (req) => {
 
     // subtitle must never be NULL: the notify_on_transaction trigger builds
     // the notification body from it and fails the whole insert otherwise.
+    const receiptDetails = {
+      recipient_name: recipient.display_name ?? null,
+      recipient_bank: recipientAcc.bank_name ?? "MHU Wallet",
+      recipient_account: recipientAcc.account_number ?? null,
+      sender_name: senderRow.display_name ?? null,
+      sender_bank: senderAcc.bank_name ?? "MHU Wallet",
+      sender_account: senderAcc.account_number ?? null,
+    };
     await service.from("transactions").insert({
       user_id: user.id,
       type: "transfer_out",
+      details: receiptDetails,
       amount,
       status: "successful",
       reference,
@@ -209,6 +243,7 @@ Deno.serve(async (req) => {
     await service.from("transactions").insert({
       user_id: recipient.id,
       type: "transfer_in",
+      details: receiptDetails,
       amount,
       status: "successful",
       reference: `${reference}-IN`,
@@ -220,5 +255,7 @@ Deno.serve(async (req) => {
   } catch (err) {
     console.error("xpresswallet-peer-transfer error", (err as Error).message);
     return json({ error: (err as Error).message }, { status: 500 });
+  } finally {
+    for (const id of locked) await releaseLock(service, id);
   }
 });

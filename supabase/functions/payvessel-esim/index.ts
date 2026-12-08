@@ -165,6 +165,14 @@ Deno.serve(async (req) => {
         return json({ error: "Insufficient wallet balance" }, { status: 402 });
       }
 
+      {
+        const { error: limitError } = await service.rpc("check_daily_transfer_limit", {
+          p_user_id: user.id,
+          p_amount: amountNgn,
+        });
+        if (limitError) return json({ error: limitError.message }, { status: 400 });
+      }
+
       const reference = `ESIM-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const { ok, json: orderRes } = await pvPost("/vaas/api/v1/esim/orders", {
         reference,

@@ -61,6 +61,8 @@ export function ReceiptModal({ tx, onClose }: { tx: Transaction; onClose: () => 
   const [error, setError] = useState<string | null>(null);
 
   const credit = isCredit(tx.type);
+  const d = tx.details ?? {};
+  const hasParties = !!(d.recipient_name || d.sender_name);
   const status = statusMeta[tx.status];
   const StatusIcon = status.icon;
   const fileName = `MHU-Receipt-${tx.reference}`;
@@ -132,60 +134,64 @@ export function ReceiptModal({ tx, onClose }: { tx: Transaction; onClose: () => 
         </div>
 
         <div className="max-h-[70vh] overflow-y-auto px-5 py-5">
-          <div ref={receiptRef} className="overflow-hidden rounded-xl bg-white">
-            {/* Header banner (letterhead) -- drops the wider services-icon
-                list and QR/app-store badges from the reference design: the
-                former needs more width than this card has, the latter would
-                link to app store listings that don't exist yet. */}
-            <div className="flex flex-col items-center bg-gradient-to-br from-[#0D6EFD] to-[#0047AB] px-4 py-6 text-center text-white">
-              <img src="/logo.png" alt="MHU Global" className="h-14 w-14 rounded-full object-cover" />
-              <p className="mt-2 text-xl font-bold">MHU</p>
-              <p className="text-[10px] font-bold tracking-wider">GLOBAL INVESTMENT LTD</p>
-              <p className="mt-0.5 text-[10px] italic text-white/85">Powering your digital lifestyle</p>
-            </div>
-
-            <div className="px-5 py-5">
-              <div className="flex flex-col items-center text-center">
-                <div className={`flex h-12 w-12 items-center justify-center rounded-full ${status.solid}`}>
-                  <StatusIcon size={24} className="text-white" />
+          <div ref={receiptRef} className="relative overflow-hidden rounded-xl bg-white">
+            {/* Faint tiled logo watermark (rendered into PNG/PDF too) */}
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-0 opacity-[0.07]"
+              style={{
+                backgroundImage: "url(/logo.png)",
+                backgroundSize: "44px 44px",
+                backgroundRepeat: "space",
+                backgroundPosition: "center",
+              }}
+            />
+            <div className="relative px-5 py-5">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <img src="/logo.png" alt="MHU Global" className="h-9 w-9 object-contain" />
+                  <span className="text-xl font-bold text-[#0047AB]">MHU</span>
                 </div>
-                <p className="mt-3 text-lg font-bold text-blue-900">{headline(tx)}</p>
-                <p className="mt-1 text-sm text-slate-500">{subheadline(tx)}</p>
+                <span className="text-sm text-slate-900">Transaction Receipt</span>
               </div>
 
-              <div className="mt-5 rounded-lg bg-slate-50 p-3.5 text-sm">
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <p className="text-[11px] text-slate-500">Transaction Reference</p>
-                    <p className="mt-0.5 font-mono text-xs font-semibold text-blue-900">{tx.reference || "—"}</p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-[11px] text-slate-500">Date &amp; Time</p>
-                    <p className="mt-0.5 text-xs font-semibold text-slate-900">{formatDate(tx.created_at)}</p>
-                  </div>
-                </div>
-
-                <div className="my-3 border-t border-slate-200" />
-
-                <div className="space-y-2.5">
-                  <Row label="Transaction" value={cleanTitle(tx.title) || tx.type.replace(/_/g, " ")} />
-                  {tx.subtitle && tx.subtitle !== status.label && <Row label="Description" value={tx.subtitle} />}
-                  <Row
-                    label="Amount"
-                    value={`${credit ? "+" : "-"}${formatCurrency(tx.amount)}`}
-                    valueClassName={credit ? "text-emerald-600" : "text-slate-900"}
-                    bold
-                  />
-                  <Row label="Transaction Type" value={friendlyType(tx.type)} />
-                  <Row label="Status" value={status.label} valueClassName={status.className.split(" ")[0]} />
-                </div>
+              <div className="mt-7 flex flex-col items-center text-center">
+                <p className="text-3xl font-bold text-[#0D6EFD]">
+                  {formatCurrency(tx.amount)}
+                </p>
+                <p
+                  className={`mt-2 text-lg ${
+                    tx.status === "failed" ? "text-red-600" : tx.status === "pending" ? "text-amber-600" : "text-[#0D6EFD]"
+                  }`}
+                >
+                  {status.label} Transaction
+                </p>
+                <p className="mt-1 text-[11px] text-slate-500">{formatDate(tx.created_at)}</p>
               </div>
 
-              <p className="mt-5 text-center text-sm italic text-blue-900">
-                Thank you for choosing MHU! Together we grow.
-              </p>
-              <p className="mt-1 text-center text-[11px] text-slate-400">
-                www.mhuventures.com &nbsp;|&nbsp; info@mhuventures.com
+              {hasParties && (
+                <>
+                  <Dashed />
+                  <Party label="Recipient:" name={d.recipient_name} bank={d.recipient_bank} account={d.recipient_account} />
+                  <Dashed />
+                  <Party label="Sender:" name={d.sender_name} bank={d.sender_bank} account={d.sender_account} />
+                </>
+              )}
+              <Dashed />
+
+              <p className="mb-2 text-sm font-semibold text-slate-900">Transaction Info:</p>
+              <div className="space-y-3 text-sm">
+                <Row label="Transaction Type" value={friendlyType(tx.type)} />
+                {!hasParties && <Row label="Transaction" value={cleanTitle(tx.title) || tx.type.replace(/_/g, " ")} />}
+                {!hasParties && tx.subtitle && tx.subtitle !== status.label && <Row label="Description" value={tx.subtitle} />}
+                <Row label="Transaction ID" value={tx.reference || "—"} mono />
+                {d.session_id && <Row label="Session ID" value={d.session_id} mono />}
+              </div>
+              <Dashed />
+
+              <p className="mt-6 text-[11px] leading-relaxed text-slate-500">
+                Thank you for choosing MHU. Pay bills, buy airtime and data, and send money in one place.
+                MHU Global Investment Ltd.
               </p>
             </div>
           </div>
@@ -237,6 +243,33 @@ function Row({
       >
         {value}
       </span>
+    </div>
+  );
+}
+
+function Dashed() {
+  return <div className="my-4 border-t border-dashed border-slate-300" />;
+}
+
+function Party({
+  label,
+  name,
+  bank,
+  account,
+}: {
+  label: string;
+  name?: string | null;
+  bank?: string | null;
+  account?: string | null;
+}) {
+  const line = [bank, account].filter(Boolean).join("  |  ");
+  return (
+    <div className="flex items-start justify-between gap-4 text-sm">
+      <span className="text-slate-900">{label}</span>
+      <div className="text-right">
+        <p className="font-semibold uppercase text-slate-900">{name || "—"}</p>
+        {line && <p className="mt-0.5 text-xs text-slate-500">{line}</p>}
+      </div>
     </div>
   );
 }

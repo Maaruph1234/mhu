@@ -3,6 +3,7 @@ import { Send } from "lucide-react";
 import { Card } from "../../components/ui/Card";
 import { Input } from "../../components/ui/Input";
 import { Button } from "../../components/ui/Button";
+import { DailyLimitModal, isDailyLimitError } from "../../components/dashboard/DailyLimitModal";
 import { SearchableSelect } from "../../components/ui/SearchableSelect";
 import * as xpressWallet from "../../lib/xpressWallet";
 import { useWallet } from "../../context/WalletContext";
@@ -10,7 +11,7 @@ import { formatCurrency } from "../../lib/format";
 import { isDemoMode } from "../../lib/demoMode";
 import { demoStore } from "../../lib/demoStore";
 import * as payvessel from "../../lib/payvessel";
-import type { PayvesselBank } from "../../lib/payvessel";
+import type { PayvesselBank, BankTransferQuote } from "../../lib/payvessel";
 
 type Tab = "mhu" | "bank";
 
@@ -58,6 +59,7 @@ function TransferToMhuUser({ onDone }: { onDone: () => Promise<void> }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [limitHit, setLimitHit] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -103,7 +105,9 @@ function TransferToMhuUser({ onDone }: { onDone: () => Promise<void> }) {
       setNote("");
       await onDone();
     } catch (err) {
-      setError((err as Error).message);
+      const msg = (err as Error).message;
+      if (isDailyLimitError(msg)) setLimitHit(true);
+      else setError(msg);
     } finally {
       setLoading(false);
     }
@@ -137,6 +141,7 @@ function TransferToMhuUser({ onDone }: { onDone: () => Promise<void> }) {
           Send money
         </Button>
       </form>
+      {limitHit && <DailyLimitModal onClose={() => setLimitHit(false)} />}
     </Card>
   );
 }
@@ -153,6 +158,21 @@ function TransferToBank({ onDone }: { onDone: () => Promise<void> }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [limitHit, setLimitHit] = useState(false);
+  const [quote, setQuote] = useState<BankTransferQuote | null>(null);
+
+  // Fee preview (server-computed) once an amount of at least 100 is typed.
+  useEffect(() => {
+    const a = Number(amount);
+    if (!(a >= 100)) {
+      setQuote(null);
+      return;
+    }
+    const t = setTimeout(() => {
+      payvessel.quoteBankTransfer(a).then((q) => setQuote(q)).catch(() => setQuote(null));
+    }, 500);
+    return () => clearTimeout(t);
+  }, [amount]);
 
   useEffect(() => {
     payvessel
@@ -209,7 +229,9 @@ function TransferToBank({ onDone }: { onDone: () => Promise<void> }) {
       setNarration("");
       await onDone();
     } catch (err) {
-      setError((err as Error).message);
+      const msg = (err as Error).message;
+      if (isDailyLimitError(msg)) setLimitHit(true);
+      else setError(msg);
     } finally {
       setLoading(false);
     }
@@ -262,6 +284,22 @@ function TransferToBank({ onDone }: { onDone: () => Promise<void> }) {
           min={100}
           required
         />
+        {quote && (
+          <div className="rounded-lg bg-slate-50 px-3 py-3 text-sm">
+            <div className="flex justify-between py-0.5 text-slate-500">
+              <span>Amount</span>
+              <span>{formatCurrency(Number(amount))}</span>
+            </div>
+            <div className="flex justify-between py-0.5 text-slate-500">
+              <span>Transfer fee</span>
+              <span>{formatCurrency(quote.totalFee)}</span>
+            </div>
+            <div className="mt-1 flex justify-between border-t border-slate-200 pt-1.5 font-semibold text-slate-900">
+              <span>Total to be debited</span>
+              <span>{formatCurrency(quote.totalDebit)}</span>
+            </div>
+          </div>
+        )}
         <Input
           label="Narration (optional)"
           placeholder="What's this for?"
@@ -274,6 +312,7 @@ function TransferToBank({ onDone }: { onDone: () => Promise<void> }) {
           Send to bank
         </Button>
       </form>
+      {limitHit && <DailyLimitModal onClose={() => setLimitHit(false)} />}
     </Card>
   );
 }

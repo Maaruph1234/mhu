@@ -73,6 +73,67 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => sub.subscription.unsubscribe();
   }, []);
 
+  // Inactivity timeout: sign out after IDLE_MINUTES with no mouse/keyboard/
+  // touch activity. Activity is tracked in localStorage so all open tabs
+  // share one clock, and a tab that was asleep past the limit signs out on
+  // wake-up.
+  useEffect(() => {
+    if (isDemoMode || !session) return;
+    const IDLE_MS = 5 * 60 * 1000;
+    const KEY = "mhu_last_activity";
+    const mark = () => {
+      try {
+        localStorage.setItem(KEY, String(Date.now()));
+      } catch {
+        /* storage unavailable */
+      }
+    };
+    const check = () => {
+      let last = Date.now();
+      try {
+        last = Number(localStorage.getItem(KEY)) || Date.now();
+      } catch {
+        /* ignore */
+      }
+      if (Date.now() - last >= IDLE_MS) {
+        supabase.auth.signOut();
+      }
+    };
+    mark();
+    const events = ["mousemove", "mousedown", "keydown", "scroll", "touchstart", "click"];
+    let throttle = 0;
+    const onActivity = () => {
+      const now = Date.now();
+      if (now - throttle > 5000) {
+        throttle = now;
+        mark();
+      }
+    };
+    events.forEach((e) => window.addEventListener(e, onActivity, { passive: true }));
+    // Leaving the tab/app: sign out if away for AWAY_MS (1 minute) or more.
+    const AWAY_MS = 60 * 1000;
+    let hiddenAt = 0;
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        hiddenAt = Date.now();
+      } else {
+        if (hiddenAt && Date.now() - hiddenAt >= AWAY_MS) {
+          supabase.auth.signOut();
+          return;
+        }
+        hiddenAt = 0;
+        check();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    const id = window.setInterval(check, 15000);
+    return () => {
+      events.forEach((e) => window.removeEventListener(e, onActivity));
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.clearInterval(id);
+    };
+  }, [session]);
+
   // Signup verification: a custom dual-channel OTP, NOT Supabase Auth's
   // built-in "Confirm signup" email/link. That built-in token can only ever
   // go out over whichever single channel Supabase's email settings are
@@ -140,8 +201,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setProfile({ ...DEMO_PROFILE, email: email || DEMO_PROFILE.email });
       return {};
     }
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
-    return { error: error?.message };
+    // Brute-force protection: 3 wrong passwords in a row locks sign-in for a
+    // while (see supabase/functions/login-with-lockout).
+    const { data, error } = await supabase.functions.invoke("login-with-lockout", { body: { email, password } });
+    if (error) return { error: await extractFunctionErrorMessage(error) };
+    if (!data?.session) return { error: (data as { error?: string })?.error ?? "Could not sign in." };
+    const { error: setErr } = await supabase.auth.setSession({
+      access_token: data.session.access_token,
+      refresh_token: data.session.refresh_token,
+    });
+    return { error: setErr?.message };
   };
 
   const signOut = async () => {

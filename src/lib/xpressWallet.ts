@@ -109,10 +109,26 @@ export async function peerTransfer(input: {
   return data as { reference: string; fee: number };
 }
 
-export async function upgradeTier(): Promise<{ tier: number; message: string }> {
-  const { data, error } = await supabase.functions.invoke("xpresswallet-upgrade-tier", { body: {} });
+export async function upgradeTier(input?: {
+  nin?: string;
+  passport?: File | null;
+}): Promise<{ tier: number; message: string; pending?: boolean }> {
+  let passportPath: string | undefined;
+  if (input?.passport) {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    if (!user) throw new Error("Not authenticated");
+    const safeName = input.passport.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    passportPath = `${user.id}/${Date.now()}-passport-${safeName}`;
+    const { error: upErr } = await supabase.storage.from("tier3-documents").upload(passportPath, input.passport, { upsert: false });
+    if (upErr) throw new Error(upErr.message);
+  }
+  const { data, error } = await supabase.functions.invoke("xpresswallet-upgrade-tier", {
+    body: { nin: input?.nin, passportPath },
+  });
   if (error) throw new Error(await extractFunctionErrorMessage(error));
-  return data as { tier: number; message: string };
+  return data as { tier: number; message: string; pending?: boolean };
 }
 
 export async function listBanks(): Promise<XpressWalletBank[]> {
@@ -154,6 +170,23 @@ export async function checkTransferStatus(reference: string): Promise<"pending" 
   } catch {
     return "pending";
   }
+}
+
+export interface BankTransferQuote {
+  mhuFee: number;
+  networkFee: number;
+  totalFee: number;
+  totalDebit: number;
+}
+
+/** Fee preview for a bank transfer (no money moves). */
+export async function quoteBankTransfer(amount: number): Promise<BankTransferQuote | null> {
+  if (isDemoMode || !(amount >= 100)) return null;
+  const { data, error } = await supabase.functions.invoke("xpresswallet-transfer", {
+    body: { action: "quote", amount },
+  });
+  if (error || !data || data.totalFee == null) return null;
+  return data as BankTransferQuote;
 }
 
 export async function payoutToBank(input: BankPayoutInput): Promise<BankPayoutResult> {
