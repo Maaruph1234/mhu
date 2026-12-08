@@ -1,6 +1,8 @@
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { AuthProvider } from "./context/AuthContext";
 import { WalletProvider } from "./context/WalletContext";
+import Privacy from "./pages/marketing/Privacy";
+import DeleteAccount from "./pages/marketing/DeleteAccount";
 import { ProtectedRoute } from "./routes/ProtectedRoute";
 import { DashboardLayout } from "./components/layout/DashboardLayout";
 import { SplashScreen } from "./components/ui/SplashScreen";
@@ -24,6 +26,7 @@ import ExamPins from "./pages/dashboard/ExamPins";
 import Transactions from "./pages/dashboard/Transactions";
 import Referrals from "./pages/dashboard/Referrals";
 import Profile from "./pages/dashboard/Profile";
+import NotFound from "./pages/NotFound";
 
 function App() {
   return (
@@ -33,6 +36,8 @@ function App() {
         <Routes>
           <Route path="/" element={<Landing />} />
           <Route path="/login" element={<Login />} />
+          <Route path="/privacy" element={<Privacy />} />
+          <Route path="/delete-account" element={<DeleteAccount />} />
           <Route path="/register" element={<Register />} />
           <Route path="/verify-otp" element={<VerifyOtp />} />
           <Route path="/forgot-password" element={<ForgotPassword />} />
@@ -61,6 +66,7 @@ function App() {
             <Route path="referrals" element={<Referrals />} />
             <Route path="profile" element={<Profile />} />
           </Route>
+          <Route path="*" element={<NotFound />} />
         </Routes>
       </AuthProvider>
     </BrowserRouter>
